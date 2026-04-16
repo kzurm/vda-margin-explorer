@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VDA Cattle Value Chain — Margin Explorer</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #fff; color: #111827; }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 2px; background: #e2e8f0; outline: none; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #6366f1; cursor: pointer; }
+  input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #6366f1; cursor: pointer; border: none; }
+  .scenario-btn { padding: 8px 16px; border-radius: 8px; cursor: pointer; transition: all 0.15s; font-size: 13px; font-family: inherit; }
+  .scenario-btn.active { border: 2px solid #6366f1; background: #eef2ff; color: #4338ca; font-weight: 600; }
+  .scenario-btn:not(.active) { border: 1px solid #d1d5db; background: #fff; color: #374151; font-weight: 400; }
+  .metric-card { border-radius: 10px; padding: 14px 16px; flex: 1; min-width: 140px; }
+  table { width: 100%; font-size: 12px; border-collapse: collapse; }
+  th { text-align: left; padding: 8px 12px; font-weight: 600; color: #4b5563; font-size: 11px; }
+  td { padding: 6px 12px; }
+  .tabnum { font-variant-numeric: tabular-nums; }
+  .chart-tooltip { position: absolute; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px 12px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); pointer-events: none; display: none; z-index: 10; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+// ── State ──
+const STATE = {
+  liveWeight: 420, farmGatePrice: 350, cutsPriceBlended: 800,
+  distance: 150, coldChainRate: 18, agingDays: 7,
+  dressingPct: 53, boningPct: 70, slaughter: 1800,
+  grading: 1500, packagingRate: 120, butcheryRate: 60,
+  byProductRecovery: 1500, vdaFeePct: 1.5,
+};
+let activeScenario = "middle";
+
+const SCENARIOS = {
+  best: { label: "Best Case", desc: "Premium breed, short distance, Greenspoon pricing",
+    liveWeight: 500, farmGatePrice: 280, cutsPriceBlended: 1200, distance: 50, coldChainRate: 12, agingDays: 7, dressingPct: 55, boningPct: 72, slaughter: 1500, grading: 1000, packagingRate: 100, butcheryRate: 45, byProductRecovery: 2500 },
+  middle: { label: "Middle Case", desc: "Boran, mixed channel, moderate distance",
+    liveWeight: 420, farmGatePrice: 350, cutsPriceBlended: 800, distance: 150, coldChainRate: 18, agingDays: 7, dressingPct: 53, boningPct: 70, slaughter: 1800, grading: 1500, packagingRate: 120, butcheryRate: 60, byProductRecovery: 1500 },
+  worst: { label: "Worst Case", desc: "Zebu, wholesale only, remote, dry season",
+    liveWeight: 350, farmGatePrice: 400, cutsPriceBlended: 600, distance: 300, coldChainRate: 22, agingDays: 10, dressingPct: 50, boningPct: 68, slaughter: 2000, grading: 1500, packagingRate: 120, butcheryRate: 65, byProductRecovery: 800 },
+};
+
+function setScenario(key) {
+  const s = SCENARIOS[key];
+  Object.keys(s).forEach(k => { if (k !== 'label' && k !== 'desc') STATE[k] = s[k]; });
+  activeScenario = key;
+  render();
+}
+
+function updateVal(field, val) {
+  STATE[field] = parseFloat(val);
+  activeScenario = null;
+  render();
+}
+
+function calc() {
+  const { liveWeight, farmGatePrice, cutsPriceBlended, distance, coldChainRate,
+    agingDays, dressingPct, boningPct, slaughter, grading, packagingRate,
+    butcheryRate, byProductRecovery, vdaFeePct } = STATE;
+
+  const purchase = liveWeight * farmGatePrice;
+  const carcassWt = liveWeight * (dressingPct / 100);
+  const bonelessWt = carcassWt * (boningPct / 100);
+  const transport = 500 + distance * 25;
+  const coldChain = coldChainRate * carcassWt * agingDays;
+  const packaging = packagingRate * bonelessWt;
+  const butchery = butcheryRate * bonelessWt;
+  const totalProcessing = transport + slaughter + grading + coldChain + packaging + butchery;
+  const totalCost = purchase + totalProcessing - byProductRecovery;
+  const revenue = bonelessWt * cutsPriceBlended;
+  const margin = revenue - totalCost;
+  const marginPct = revenue > 0 ? (margin / revenue) * 100 : 0;
+  const vdaFeeKES = revenue * (vdaFeePct / 100);
+  const vdaFeeAsMarginPct = margin > 0 ? (vdaFeeKES / margin) * 100 : null;
+  const marginAfterFee = margin - vdaFeeKES;
+
+  return { purchase, carcassWt, bonelessWt, transport, slaughter, grading,
+    coldChain, packaging, butchery, totalProcessing, totalCost, revenue,
+    margin, marginPct, byProductRecovery, vdaFeeKES, vdaFeeAsMarginPct, marginAfterFee };
+}
+
+// ── Formatting ──
+function fmtKES(v) {
+  if (Math.abs(v) >= 1000000) return (v/1000000).toFixed(1) + "M";
+  if (Math.abs(v) >= 1000) return (v/1000).toFixed(0) + "K";
+  return v.toFixed(0);
+}
+function fmtNum(v) { return Math.abs(v).toLocaleString(undefined, { maximumFractionDigits: 0 }); }
+
+// ── Chart ──
+function renderChart(c) {
+  const bars = [];
+  let running = 0;
+
+  bars.push({ name: "Purchase", base: 0, value: c.purchase, fill: "#94a3b8" });
+  running = c.purchase;
+
+  const costs = [
+    { name: "Transport", value: c.transport },
+    { name: "Slaughter", value: c.slaughter },
+    { name: "Grading", value: c.grading },
+    { name: "Cold Chain", value: c.coldChain },
+    { name: "Packaging", value: c.packaging },
+    { name: "Butchery", value: c.butchery },
+  ];
+  for (const item of costs) {
+    bars.push({ name: item.name, base: running, value: item.value, fill: "#f87171" });
+    running += item.value;
+  }
+  if (c.byProductRecovery > 0) {
+    running -= c.byProductRecovery;
+    bars.push({ name: "By-product", base: running, value: c.byProductRecovery, fill: "#86efac" });
+  }
+  bars.push({ name: "Total Cost", base: 0, value: c.totalCost, fill: "#64748b" });
+  bars.push({ name: "Revenue", base: 0, value: c.revenue, fill: "#6366f1" });
+  if (c.margin >= 0) {
+    bars.push({ name: "Margin", base: 0, value: c.margin, fill: c.margin > 0 ? "#22c55e" : "#d1d5db" });
+  } else {
+    bars.push({ name: "Loss", base: 0, value: Math.abs(c.margin), fill: "#ef4444" });
+  }
+
+  const maxVal = Math.max(...bars.map(b => b.base + b.value)) * 1.08;
+  const n = bars.length;
+  const W = 580, H = 260;
+  const ml = 55, mr = 10, mt = 10, mb = 65;
+  const cw = W - ml - mr, ch = H - mt - mb;
+  const barW = Math.min(38, (cw / n) * 0.65);
+  const gap = (cw - barW * n) / (n + 1);
+
+  // Y-axis ticks
+  const nTicks = 5;
+  const tickStep = Math.ceil(maxVal / nTicks / 10000) * 10000;
+  let ticks = [];
+  for (let t = 0; t <= maxVal; t += tickStep) ticks.push(t);
+
+  let svg = `<svg width="100%" viewBox="0 0 ${W} ${H}" style="display:block">`;
+  // grid
+  for (const t of ticks) {
+    const y = mt + ch - (t / maxVal) * ch;
+    svg += `<line x1="${ml}" x2="${W-mr}" y1="${y}" y2="${y}" stroke="#f1f5f9" stroke-width="1"/>`;
+    svg += `<text x="${ml-6}" y="${y+3}" text-anchor="end" font-size="9" fill="#9ca3af">${fmtKES(t)}</text>`;
+  }
+  // zero line
+  const zeroY = mt + ch;
+  svg += `<line x1="${ml}" x2="${W-mr}" y1="${zeroY}" y2="${zeroY}" stroke="#d1d5db" stroke-width="1"/>`;
+
+  // bars
+  bars.forEach((b, i) => {
+    const x = ml + gap + i * (barW + gap);
+    const barH = (b.value / maxVal) * ch;
+    const baseY = mt + ch - ((b.base + b.value) / maxVal) * ch;
+    svg += `<rect x="${x}" y="${baseY}" width="${barW}" height="${Math.max(barH, 1)}" rx="3" fill="${b.fill}" data-idx="${i}"/>`;
+    // label
+    const labelY = mt + ch + 12;
+    const cx = x + barW / 2;
+    svg += `<text x="${cx}" y="${labelY}" text-anchor="end" font-size="9" fill="#6b7280" transform="rotate(-35 ${cx} ${labelY})">${b.name}</text>`;
+  });
+
+  svg += `</svg>`;
+  return { svg, bars };
+}
+
+// ── Slider HTML ──
+function sliderHTML(label, field, min, max, step, unit, note) {
+  const val = STATE[field];
+  const display = (typeof val === "number" && val % 1 !== 0) ? val.toFixed(1) : val;
+  return `
+    <div style="margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:2px">
+        <span style="font-size:12px;color:#6b7280;font-weight:500">${label}</span>
+        <span class="tabnum" style="font-size:13px;font-weight:600;color:#111827">${display} ${unit}</span>
+      </div>
+      <input type="range" min="${min}" max="${max}" step="${step}" value="${val}" oninput="updateVal('${field}',this.value)">
+      ${note ? `<div style="font-size:10px;color:#9ca3af;margin-top:1px">${note}</div>` : ''}
+    </div>`;
+}
+
+// ── Render ──
+function render() {
+  const c = calc();
+  const marginColor = c.margin > 10000 ? "green" : c.margin > 0 ? "amber" : "red";
+  const mcBg = { green: "#f0fdf4", amber: "#fffbeb", red: "#fef2f2" };
+  const mcBorder = { green: "#bbf7d0", amber: "#fde68a", red: "#fecaca" };
+  const mcText = { green: "#16a34a", amber: "#d97706", red: "#dc2626" };
+  const { svg: chartSVG } = renderChart(c);
+
+  const costRows = [
+    { name: "Animal purchase", val: c.purchase, bold: true },
+    { name: `Transport (${STATE.distance} km)`, val: c.transport },
+    { name: "Slaughter", val: STATE.slaughter },
+    { name: "Grading", val: STATE.grading },
+    { name: `Cold chain (${STATE.agingDays}d)`, val: c.coldChain },
+    { name: "Packaging", val: c.packaging },
+    { name: "Butchery labor", val: c.butchery },
+    { name: "By-product recovery", val: -c.byProductRecovery },
+  ];
+  const grossCost = c.totalCost + c.byProductRecovery;
+
+  // VDA fee section
+  const feeBoxBg = c.margin <= 0 ? "#fef2f2" : (c.vdaFeeAsMarginPct > 30 ? "#fffbeb" : "#f8fafc");
+  const feeBoxBorder = c.margin <= 0 ? "#fecaca" : (c.vdaFeeAsMarginPct > 30 ? "#fde68a" : "#e2e8f0");
+
+  let feeDetails = '';
+  feeDetails += `<div><span style="color:#6b7280">Fee per head:</span> <span class="tabnum" style="font-weight:700;color:#111827">KES ${fmtNum(c.vdaFeeKES)}</span></div>`;
+  if (c.margin > 0) {
+    const pctColor = c.vdaFeeAsMarginPct > 50 ? "#dc2626" : c.vdaFeeAsMarginPct > 25 ? "#d97706" : "#16a34a";
+    feeDetails += `<div><span style="color:#6b7280">That's </span><span class="tabnum" style="font-weight:700;color:${pctColor}">${c.vdaFeeAsMarginPct.toFixed(0)}% of the margin</span></div>`;
+    const mafColor = c.marginAfterFee > 10000 ? "#16a34a" : c.marginAfterFee > 0 ? "#d97706" : "#dc2626";
+    feeDetails += `<div><span style="color:#6b7280">Margin after fee:</span> <span class="tabnum" style="font-weight:700;color:${mafColor}">${c.marginAfterFee < 0 ? "\u2212" : ""}KES ${fmtKES(Math.abs(c.marginAfterFee))}</span></div>`;
+  } else {
+    feeDetails += `<div style="color:#dc2626;font-weight:600;font-size:12px">Chain is already at a loss \u2014 no margin to take a fee from</div>`;
+  }
+
+  const html = `
+  <div style="max-width:960px;margin:0 auto;padding:24px 16px;min-height:100vh">
+    <div style="margin-bottom:24px">
+      <h1 style="font-size:22px;font-weight:700;color:#111827;margin:0">Cattle Value Chain Margin Explorer</h1>
+      <p style="font-size:13px;color:#6b7280;margin:6px 0 0;line-height:1.5">
+        Farm gate \u2192 slaughter \u2192 processing \u2192 boneless cuts at retail.
+        Adjust any assumption and see how thin the margins really are.
+      </p>
+    </div>
+
+    <div style="display:flex;gap:8px;margin-bottom:20px;flex-wrap:wrap">
+      ${Object.entries(SCENARIOS).map(([k,s]) => `
+        <button class="scenario-btn ${activeScenario===k?'active':''}" onclick="setScenario('${k}')">
+          <div>${s.label}</div>
+          <div style="font-size:10px;color:#9ca3af;font-weight:400;margin-top:2px">${s.desc}</div>
+        </button>`).join('')}
+    </div>
+
+    <div style="display:flex;gap:24px;flex-wrap:wrap">
+      <!-- Sliders -->
+      <div style="flex:0 0 280px;min-width:240px">
+        <div style="background:#f8fafc;border-radius:12px;padding:16px;border:1px solid #e2e8f0">
+          <div style="font-size:11px;font-weight:600;color:#4b5563;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:12px">Animal &amp; Purchase</div>
+          ${sliderHTML("Live weight","liveWeight",250,650,10,"kg","")}
+          ${sliderHTML("Farm gate price","farmGatePrice",150,550,10,"KES/kg","")}
+          ${sliderHTML("Dressing %","dressingPct",45,60,0.5,"%","Live \u2192 carcass")}
+          ${sliderHTML("Boning yield %","boningPct",62,78,0.5,"%","Carcass \u2192 boneless")}
+
+          <div style="font-size:11px;font-weight:600;color:#4b5563;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:12px;margin-top:20px">Processing Costs</div>
+          ${sliderHTML("Distance to market","distance",20,500,10,"km","")}
+          ${sliderHTML("Slaughter fee","slaughter",500,3500,100,"KES","")}
+          ${sliderHTML("Grading fee","grading",0,3000,100,"KES","")}
+          ${sliderHTML("Cold chain rate","coldChainRate",3,30,1,"KES/kg/day","Most uncertain cost")}
+          ${sliderHTML("Aging days","agingDays",0,21,1,"days","")}
+          ${sliderHTML("Packaging rate","packagingRate",40,180,5,"KES/kg","")}
+          ${sliderHTML("Butchery labor","butcheryRate",30,100,5,"KES/kg","")}
+          ${sliderHTML("By-product recovery","byProductRecovery",0,5000,100,"KES","Hide, offal, blood")}
+
+          <div style="font-size:11px;font-weight:600;color:#4b5563;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:12px;margin-top:20px">Revenue</div>
+          ${sliderHTML("Blended cuts price","cutsPriceBlended",400,1600,10,"KES/kg","Retail/wholesale blend")}
+        </div>
+      </div>
+
+      <!-- Right side -->
+      <div style="flex:1;min-width:320px">
+        <!-- Metric cards -->
+        <div style="display:flex;gap:10px;margin-bottom:20px;flex-wrap:wrap">
+          <div class="metric-card" style="background:${mcBg[marginColor]};border:1px solid ${mcBorder[marginColor]}">
+            <div style="font-size:11px;color:#6b7280;font-weight:500;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.05em">Margin per head</div>
+            <div class="tabnum" style="font-size:26px;font-weight:700;color:${mcText[marginColor]}">${c.margin<0?"\u2212":""}KES ${fmtKES(Math.abs(c.margin))}</div>
+            <div style="font-size:11px;color:#9ca3af;margin-top:2px">${c.marginPct.toFixed(1)}% of revenue</div>
+          </div>
+          <div class="metric-card" style="background:#f8fafc;border:1px solid #e2e8f0">
+            <div style="font-size:11px;color:#6b7280;font-weight:500;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.05em">Total cost</div>
+            <div class="tabnum" style="font-size:20px;font-weight:700;color:#1e293b">KES ${fmtKES(c.totalCost)}</div>
+            <div style="font-size:11px;color:#9ca3af;margin-top:2px">Purchase: ${fmtKES(c.purchase)} + Processing: ${fmtKES(c.totalProcessing)}</div>
+          </div>
+          <div class="metric-card" style="background:#f8fafc;border:1px solid #e2e8f0">
+            <div style="font-size:11px;color:#6b7280;font-weight:500;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.05em">Revenue</div>
+            <div class="tabnum" style="font-size:20px;font-weight:700;color:#1e293b">KES ${fmtKES(c.revenue)}</div>
+            <div style="font-size:11px;color:#9ca3af;margin-top:2px">${c.bonelessWt.toFixed(0)} kg \u00d7 ${STATE.cutsPriceBlended} KES/kg</div>
+          </div>
+        </div>
+
+        <!-- VDA Fee -->
+        <div style="background:${feeBoxBg};border:1px solid ${feeBoxBorder};border-radius:10px;padding:14px 16px;margin-bottom:20px">
+          <div style="font-size:11px;font-weight:600;color:#4b5563;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:10px">VDA Platform Fee</div>
+          <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap">
+            <div style="flex:1 1 180px;min-width:160px">
+              ${sliderHTML("Fee as % of GMV","vdaFeePct",0,8,0.1,"%","")}
+            </div>
+            <div style="flex:1 1 280px;font-size:13px;line-height:1.7">
+              ${feeDetails}
+            </div>
+          </div>
+        </div>
+
+        <!-- Chart -->
+        <div style="background:#f8fafc;border-radius:12px;padding:16px 8px 8px;border:1px solid #e2e8f0">
+          <div style="font-size:12px;font-weight:600;color:#4b5563;margin-bottom:8px;padding-left:8px">COST BUILD-UP vs REVENUE</div>
+          ${chartSVG}
+          <div style="display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin-top:8px;padding-bottom:4px">
+            ${[
+              { color: "#94a3b8", label: "Purchase" },
+              { color: "#f87171", label: "Processing" },
+              { color: "#86efac", label: "By-product recovery" },
+              { color: "#6366f1", label: "Revenue" },
+              { color: c.margin >= 0 ? "#22c55e" : "#ef4444", label: c.margin >= 0 ? "Margin" : "Loss" },
+            ].map(l => `<div style="display:flex;align-items:center;gap:4px;font-size:10px;color:#6b7280"><div style="width:10px;height:10px;border-radius:2px;background:${l.color}"></div>${l.label}</div>`).join('')}
+          </div>
+        </div>
+
+        <!-- Yield -->
+        <div style="margin-top:16px;display:flex;gap:2px;border-radius:10px;overflow:hidden;border:1px solid #e2e8f0">
+          ${[
+            { label:"Live", value:`${STATE.liveWeight} kg`, pct:"100%", bg:"#e0e7ff" },
+            { label:"Carcass", value:`${c.carcassWt.toFixed(0)} kg`, pct:`${STATE.dressingPct}%`, bg:"#dbeafe" },
+            { label:"Boneless", value:`${c.bonelessWt.toFixed(0)} kg`, pct:`${(STATE.dressingPct*STATE.boningPct/100).toFixed(0)}%`, bg:"#ede9fe" },
+          ].map(s => `<div style="flex:1;background:${s.bg};padding:10px 12px;text-align:center">
+            <div style="font-size:10px;color:#6b7280;font-weight:500">${s.label}</div>
+            <div style="font-size:16px;font-weight:700;color:#1e293b">${s.value}</div>
+            <div style="font-size:10px;color:#9ca3af">${s.pct} of live</div>
+          </div>`).join('')}
+        </div>
+
+        <!-- Cost table -->
+        <div style="margin-top:16px;border-radius:10px;border:1px solid #e2e8f0;overflow:hidden">
+          <table>
+            <thead><tr style="background:#f8fafc">
+              <th>Cost Item</th><th style="text-align:right">KES</th><th style="text-align:right">% of Total</th>
+            </tr></thead>
+            <tbody>
+              ${costRows.map(r => `<tr style="border-top:1px solid #f1f5f9">
+                <td style="color:#374151;font-weight:${r.bold?600:400}">${r.name}</td>
+                <td class="tabnum" style="text-align:right;color:${r.val<0?'#16a34a':'#374151'};font-weight:${r.bold?600:400}">${r.val<0?'\u2212':''}${fmtNum(r.val)}</td>
+                <td class="tabnum" style="text-align:right;color:#9ca3af">${((Math.abs(r.val)/grossCost)*100).toFixed(1)}%</td>
+              </tr>`).join('')}
+              <tr style="border-top:2px solid #d1d5db;background:#f8fafc">
+                <td style="padding:8px 12px;font-weight:700;color:#111827">Total cost</td>
+                <td class="tabnum" style="text-align:right;padding:8px 12px;font-weight:700;color:#111827">${fmtNum(c.totalCost)}</td>
+                <td style="text-align:right;padding:8px 12px;font-weight:700;color:#111827">100%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Note -->
+        <div style="margin-top:16px;padding:10px 14px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;font-size:11px;color:#92400e;line-height:1.5">
+          <strong>Note on data confidence:</strong> Processing costs are estimated from VDA models (M1\u2013M3) which show significant discrepancies, particularly for cold chain (3.6\u00d7 range) and packaging (2.4\u00d7 range). Use sliders to test sensitivity. Animal purchase price and retail cuts pricing are the two highest-impact assumptions \u2014 small changes in either dominate the margin.
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+  document.getElementById('root').innerHTML = html;
+}
+
+render();
+</script>
+</body>
+</html>
